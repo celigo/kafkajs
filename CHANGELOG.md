@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+  - Protocol `Decoder` no longer trusts lengths and counts read from the wire, which let a crafted record crash every consumer with a V8 out-of-memory abort (IO-251494, CWE-130):
+    - Any negative length on a nullable bytes/string field is decoded as `null`, like the broker, and the read offset never moves backwards. `slice` and `forward` reject negative sizes.
+    - Reads that run past the end of the buffer (varints, varlongs, int64, declared byte/string lengths) throw the new non-retriable `KafkaJSDecodeError` instead of returning `0`/empty values.
+    - Array counts (including record headers, compact arrays, tagged fields and compressed record counts) are validated against the remaining bytes before anything is allocated.
+    - Message set decoding rejects negative sizes and fails when an entry makes no forward progress.
+
 ## [2.2.6] - 2026-09-06
 
 ### Fixed

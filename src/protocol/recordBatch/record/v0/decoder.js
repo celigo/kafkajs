@@ -2,6 +2,9 @@ const Long = require('../../../../utils/long')
 const HeaderDecoder = require('../../header/v0/decoder')
 const TimestampTypes = require('../../../timestampTypes')
 
+// A header has at least a key length and a value length, each at least 1 byte
+const MIN_HEADER_SIZE = 2
+
 /**
  * v0
  * Record =>
@@ -42,7 +45,7 @@ module.exports = (decoder, batchContext = {}) => {
 
   const key = decoder.readVarIntBytes()
   const value = decoder.readVarIntBytes()
-  const headers = decoder.readVarIntArray(HeaderDecoder).reduce(
+  const headers = decoder.readVarIntArray(HeaderDecoder, MIN_HEADER_SIZE).reduce(
     (obj, { key, value }) => ({
       ...obj,
       [key]:

@@ -2,6 +2,7 @@ const Encoder = require('../encoder')
 const Decoder = require('../decoder')
 const MessageSet = require('./index')
 const MessageSetDecoder = require('./decoder')
+const { KafkaJSDecodeError } = require('../../errors')
 
 const messages = [
   {
@@ -75,5 +76,26 @@ describe('Protocol > MessageSet > decoder', () => {
     const decoder = new Decoder(buffer)
 
     await expect(MessageSetDecoder(decoder)).resolves.toEqual([])
+  })
+
+  describe('malformed message sets', () => {
+    test('rejects a negative message set size without moving the primary decoder back', async () => {
+      const { buffer } = new Encoder().writeInt32(-8).writeBuffer(Buffer.alloc(16))
+      const decoder = new Decoder(buffer)
+
+      await expect(MessageSetDecoder(decoder)).rejects.toThrow(KafkaJSDecodeError)
+      expect(decoder.offset).toBeGreaterThanOrEqual(Decoder.int32Size())
+    })
+
+    test('rejects a negative message size', async () => {
+      const { buffer } = new Encoder()
+        .writeInt32(16)
+        .writeInt64(0)
+        .writeInt32(-4)
+        .writeBuffer(Buffer.alloc(4))
+      const decoder = new Decoder(buffer)
+
+      await expect(MessageSetDecoder(decoder)).rejects.toThrow(KafkaJSDecodeError)
+    })
   })
 })
