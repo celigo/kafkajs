@@ -1,7 +1,11 @@
 const createSocket = require('./socket')
 const createRequest = require('../protocol/request')
 const Decoder = require('../protocol/decoder')
-const { KafkaJSConnectionError, KafkaJSConnectionClosedError } = require('../errors')
+const {
+  KafkaJSConnectionError,
+  KafkaJSConnectionClosedError,
+  KafkaJSDecodeError,
+} = require('../errors')
 const { INT_32_MAX_VALUE } = require('../constants')
 const getEnv = require('../env')
 const RequestQueue = require('./requestQueue')
@@ -501,6 +505,10 @@ module.exports = class Connection {
       const decoder = new Decoder(buffer)
       const expectedResponseSize = decoder.readInt32()
 
+      if (expectedResponseSize < this.minResponseSize()) {
+        return this.rejectInvalidFrame(expectedResponseSize)
+      }
+
       // Return early if not enough bytes to read the full response
       if (!decoder.canReadBytes(expectedResponseSize)) {
         this.chunks = [buffer]
@@ -532,6 +540,38 @@ module.exports = class Connection {
         payload,
       })
     }
+  }
+
+  /**
+   * The smallest valid response frame. Regular responses start with the correlation id,
+   * while raw SASL auth frames have no required content.
+   *
+   * @private
+   * @returns {number}
+   */
+  minResponseSize() {
+    return this.authHandlers ? 0 : Decoder.int32Size()
+  }
+
+  /**
+   * The frame size is read from the wire and cannot be trusted. Destroying the socket with the
+   * error sends it through the regular socket "error" handling, which rejects in-flight requests
+   * and disconnects, instead of throwing inside the socket "data" listener where nothing catches it.
+   *
+   * @private
+   */
+  rejectInvalidFrame(expectedResponseSize) {
+    this.chunks = []
+    this.bytesBuffered = 0
+    this.bytesNeeded = Decoder.int32Size()
+
+    const error = new KafkaJSDecodeError(`Invalid response size: ${expectedResponseSize}`)
+
+    if (!this.socket) {
+      throw error
+    }
+
+    this.socket.destroy(error)
   }
 
   /**

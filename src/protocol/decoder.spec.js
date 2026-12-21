@@ -74,6 +74,16 @@ describe('Protocol > Decoder > untrusted lengths and counts', () => {
       expect(() => decoder.readBytes(4)).toThrow(KafkaJSDecodeError)
     })
 
+    test.each([-1, -5])(
+      'readBytes with an explicit length of %d throws instead of returning null',
+      length => {
+        const decoder = new Decoder(Buffer.alloc(8))
+
+        expect(() => decoder.readBytes(length)).toThrow(KafkaJSDecodeError)
+        expect(decoder.offset).toBe(0)
+      }
+    )
+
     test('readBytes accepts a length matching the remaining bytes', () => {
       const decoder = decoderFor(new Encoder().writeBytes(Buffer.from('abc')))
 

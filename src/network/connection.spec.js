@@ -3,7 +3,11 @@ const sleep = require('../utils/sleep')
 const { requests } = require('../protocol/requests')
 const Decoder = require('../protocol/decoder')
 const Encoder = require('../protocol/encoder')
-const { KafkaJSRequestTimeoutError } = require('../errors')
+const {
+  KafkaJSRequestTimeoutError,
+  KafkaJSDecodeError,
+  KafkaJSConnectionError,
+} = require('../errors')
 const Connection = require('./connection')
 const { CONNECTION_STATUS } = require('./connectionStatus')
 const EventEmitter = require('events')
@@ -394,6 +398,105 @@ describe('Network > Connection', () => {
         size,
         entry,
         payload,
+      })
+    })
+
+    describe('invalid frame sizes', () => {
+      const fakeSocket = () => ({ destroy: jest.fn(), end: jest.fn(), unref: jest.fn() })
+
+      const frameWithSize = size => {
+        const buffer = Buffer.alloc(12)
+        buffer.writeInt32BE(size, 0)
+        return buffer
+      }
+
+      test.each([-5, -1, -2147483648, 0, 3])(
+        'destroys the socket with a KafkaJSDecodeError for a size of %d',
+        size => {
+          const socket = fakeSocket()
+          connection.socket = socket
+
+          expect(() => connection.processData(frameWithSize(size))).not.toThrow()
+
+          expect(socket.destroy).toHaveBeenCalledTimes(1)
+          expect(socket.destroy.mock.calls[0][0]).toBeInstanceOf(KafkaJSDecodeError)
+          expect(socket.destroy.mock.calls[0][0].message).toBe(`Invalid response size: ${size}`)
+        }
+      )
+
+      test('discards the buffered bytes of the invalid frame', () => {
+        connection.socket = fakeSocket()
+
+        connection.processData(frameWithSize(-5))
+
+        expect(connection.chunks).toEqual([])
+        expect(connection.bytesBuffered).toBe(0)
+        expect(connection.bytesNeeded).toBe(Decoder.int32Size())
+      })
+
+      test('does not destroy the socket for the smallest valid frame', () => {
+        const socket = fakeSocket()
+        connection.socket = socket
+        const resolve = jest.fn()
+        connection.requestQueue.push({
+          entry: { correlationId: 1, resolve },
+          expectResponse: true,
+          sendRequest: jest.fn(),
+        })
+
+        // Size 4: just the correlation id, no payload
+        const frame = Buffer.alloc(8)
+        frame.writeInt32BE(4, 0)
+        frame.writeInt32BE(1, 4)
+        connection.processData(frame)
+
+        expect(socket.destroy).not.toHaveBeenCalled()
+        expect(resolve).toHaveBeenCalled()
+      })
+
+      test('accepts an empty raw frame while authenticating, as no correlation id is expected', () => {
+        const socket = fakeSocket()
+        connection.socket = socket
+        connection.authHandlers = { onSuccess: jest.fn(), onError: jest.fn() }
+        connection.authExpectResponse = true
+
+        connection.processData(frameWithSize(0))
+
+        expect(socket.destroy).not.toHaveBeenCalled()
+        expect(connection.authHandlers.onSuccess).toHaveBeenCalled()
+      })
+
+      test('throws when there is no socket to destroy', () => {
+        connection.socket = null
+
+        expect(() => connection.processData(frameWithSize(-5))).toThrow(KafkaJSDecodeError)
+      })
+
+      test('rejects in-flight requests and disconnects instead of crashing the listener', async () => {
+        const sockets = []
+        const socketFactory = ({ onConnect }) => {
+          const socket = new EventEmitter()
+          socket.end = jest.fn()
+          socket.unref = jest.fn()
+          socket.destroy = jest.fn(error => process.nextTick(() => socket.emit('error', error)))
+          sockets.push(socket)
+          process.nextTick(onConnect)
+          return socket
+        }
+        connection = new Connection({ ...connectionOpts(), socketFactory })
+        await connection.connect()
+
+        const rejectRequests = jest.spyOn(connection, 'rejectRequests')
+        const [socket] = sockets
+
+        // Same wiring as the real socket: an exception here would be uncaught
+        expect(() => socket.emit('data', frameWithSize(-5))).not.toThrow()
+        await sleep(10)
+
+        expect(socket.destroy).toHaveBeenCalledWith(expect.any(KafkaJSDecodeError))
+        expect(rejectRequests).toHaveBeenCalledWith(expect.any(KafkaJSConnectionError))
+        expect(rejectRequests.mock.calls[0][0].message).toMatch(/Invalid response size: -5/)
+        expect(connection.isConnected()).toEqual(false)
       })
     })
   })

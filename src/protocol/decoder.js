@@ -177,10 +177,18 @@ module.exports = class Decoder {
     return Buffer.byteLength(this.buffer) - this.offset >= length
   }
 
-  readBytes(byteLength = this.readInt32()) {
-    // Like the broker, any negative length is null
-    if (byteLength < 0) {
-      return null
+  /**
+   * @param {number} [byteLength] Size to read. When omitted it is read from the buffer as a
+   *   nullable int32 prefix, where (like the broker) any negative length is null. An explicit
+   *   size is always required to be valid, e.g. a frame size must never decode to null.
+   */
+  readBytes(byteLength) {
+    if (byteLength === undefined) {
+      byteLength = this.readInt32()
+
+      if (byteLength < 0) {
+        return null
+      }
     }
 
     this.ensureAvailable(byteLength)
