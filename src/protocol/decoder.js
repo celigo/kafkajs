@@ -1,4 +1,8 @@
-const { KafkaJSInvalidVarIntError, KafkaJSInvalidLongError } = require('../errors')
+const {
+  KafkaJSInvalidVarIntError,
+  KafkaJSInvalidLongError,
+  KafkaJSDecodeError,
+} = require('../errors')
 const Long = require('../utils/long')
 
 const INT8_SIZE = 1
@@ -9,6 +13,12 @@ const DOUBLE_SIZE = 8
 
 const MOST_SIGNIFICANT_BIT = 0x80 // 128
 const OTHER_BITS = 0x7f // 127
+
+// A varint encoding a 32-bit integer has at most 5 bytes, the last one read at a shift of 28
+const MAX_VARINT_SHIFT = 28
+
+// Every tagged field has at least a tag and a length, each at least 1 byte
+const MIN_TAGGED_FIELD_SIZE = 2
 
 module.exports = class Decoder {
   static int32Size() {
@@ -26,6 +36,40 @@ module.exports = class Decoder {
   constructor(buffer) {
     this.buffer = buffer
     this.offset = 0
+  }
+
+  /**
+   * Throws unless `length` bytes can be read from the current offset.
+   * Lengths come from the wire, so they are never trusted.
+   */
+  ensureAvailable(length) {
+    if (!Number.isInteger(length) || length < 0 || length > this.buffer.length - this.offset) {
+      throw new KafkaJSDecodeError(
+        `Invalid length: ${length} byte(s) requested at offset ${this.offset} of ${this.buffer.length}`
+      )
+    }
+  }
+
+  /**
+   * Throws unless an array of `count` elements, each taking at least `minElementSize`
+   * bytes, can fit in the remaining bytes. Must run before allocating or looping.
+   */
+  ensureArrayCount(count, minElementSize = 1) {
+    const remaining = this.buffer.length - this.offset
+    if (!Number.isInteger(count) || count < 0 || count * minElementSize > remaining) {
+      throw new KafkaJSDecodeError(
+        `Invalid array count: ${count} element(s) at offset ${this.offset} with ${remaining} byte(s) left`
+      )
+    }
+  }
+
+  readByte() {
+    if (this.offset >= this.buffer.length) {
+      throw new KafkaJSDecodeError(
+        `Tried to read past the end of the buffer (${this.buffer.length})`
+      )
+    }
+    return this.buffer[this.offset++]
   }
 
   readInt8() {
@@ -59,6 +103,7 @@ module.exports = class Decoder {
   }
 
   readInt64() {
+    this.ensureAvailable(INT64_SIZE)
     const first = this.buffer[this.offset]
     const last = this.buffer[this.offset + 7]
 
@@ -86,10 +131,12 @@ module.exports = class Decoder {
   readString() {
     const byteLength = this.readInt16()
 
-    if (byteLength === -1) {
+    // Like the broker, any negative length is a null string
+    if (byteLength < 0) {
       return null
     }
 
+    this.ensureAvailable(byteLength)
     const stringBuffer = this.buffer.slice(this.offset, this.offset + byteLength)
     const value = stringBuffer.toString('utf8')
     this.offset += byteLength
@@ -99,10 +146,12 @@ module.exports = class Decoder {
   readVarIntString() {
     const byteLength = this.readVarInt()
 
-    if (byteLength === -1) {
+    // Like the broker, any negative length is a null string
+    if (byteLength < 0) {
       return null
     }
 
+    this.ensureAvailable(byteLength)
     const stringBuffer = this.buffer.slice(this.offset, this.offset + byteLength)
     const value = stringBuffer.toString('utf8')
     this.offset += byteLength
@@ -116,6 +165,7 @@ module.exports = class Decoder {
       return null
     }
 
+    this.ensureAvailable(byteLength - 1)
     const stringBuffer = this.buffer.slice(this.offset, this.offset + byteLength - 1)
     const value = stringBuffer.toString('utf8')
 
@@ -127,11 +177,21 @@ module.exports = class Decoder {
     return Buffer.byteLength(this.buffer) - this.offset >= length
   }
 
-  readBytes(byteLength = this.readInt32()) {
-    if (byteLength === -1) {
-      return null
+  /**
+   * @param {number} [byteLength] Size to read. When omitted it is read from the buffer as a
+   *   nullable int32 prefix, where (like the broker) any negative length is null. An explicit
+   *   size is always required to be valid, e.g. a frame size must never decode to null.
+   */
+  readBytes(byteLength) {
+    if (byteLength === undefined) {
+      byteLength = this.readInt32()
+
+      if (byteLength < 0) {
+        return null
+      }
     }
 
+    this.ensureAvailable(byteLength)
     const stringBuffer = this.buffer.slice(this.offset, this.offset + byteLength)
     this.offset += byteLength
     return stringBuffer
@@ -140,10 +200,12 @@ module.exports = class Decoder {
   readVarIntBytes() {
     const byteLength = this.readVarInt()
 
-    if (byteLength === -1) {
+    // Like the broker, any negative length is null
+    if (byteLength < 0) {
       return null
     }
 
+    this.ensureAvailable(byteLength)
     const stringBuffer = this.buffer.slice(this.offset, this.offset + byteLength)
     this.offset += byteLength
     return stringBuffer
@@ -156,6 +218,7 @@ module.exports = class Decoder {
       return null
     }
 
+    this.ensureAvailable(byteLength - 1)
     const stringBuffer = this.buffer.slice(this.offset, this.offset + byteLength)
     this.offset += byteLength - 1
     return stringBuffer
@@ -178,6 +241,7 @@ module.exports = class Decoder {
       return []
     }
 
+    this.ensureArrayCount(length)
     const array = new Array(length)
     for (let i = 0; i < length; i++) {
       array[i] = reader(this)
@@ -186,13 +250,14 @@ module.exports = class Decoder {
     return array
   }
 
-  readVarIntArray(reader) {
+  readVarIntArray(reader, minElementSize = 1) {
     const length = this.readVarInt()
 
     if (length === -1) {
       return []
     }
 
+    this.ensureArrayCount(length, minElementSize)
     const array = new Array(length)
     for (let i = 0; i < length; i++) {
       array[i] = reader(this)
@@ -210,6 +275,7 @@ module.exports = class Decoder {
       return null
     }
 
+    this.ensureArrayCount(length - 1)
     const array = new Array(length - 1)
     for (let i = 0; i < length - 1; i++) {
       array[i] = reader(this)
@@ -225,6 +291,7 @@ module.exports = class Decoder {
       return []
     }
 
+    this.ensureArrayCount(length)
     const array = new Array(length)
     for (let i = 0; i < length; i++) {
       array[i] = await reader(this)
@@ -239,7 +306,10 @@ module.exports = class Decoder {
     let i = 0
 
     do {
-      currentByte = this.buffer[this.offset++]
+      if (i > MAX_VARINT_SHIFT) {
+        throw new KafkaJSInvalidVarIntError('Invalid VarInt, must contain 5 bytes or less')
+      }
+      currentByte = this.readByte()
       result += (currentByte & OTHER_BITS) << i
       i += 7
     } while (currentByte >= MOST_SIGNIFICANT_BIT)
@@ -253,7 +323,7 @@ module.exports = class Decoder {
     let currentByte
     let result = 0
     let i = 0
-    while (((currentByte = this.buffer[this.offset++]) & MOST_SIGNIFICANT_BIT) !== 0) {
+    while (((currentByte = this.readByte()) & MOST_SIGNIFICANT_BIT) !== 0) {
       result |= (currentByte & OTHER_BITS) << i
       i += 7
       if (i > 28) {
@@ -271,6 +341,7 @@ module.exports = class Decoder {
       return null
     }
 
+    this.ensureArrayCount(numberOfTaggedFields, MIN_TAGGED_FIELD_SIZE)
     const taggedFields = {}
 
     for (let i = 0; i < numberOfTaggedFields; i++) {
@@ -291,7 +362,7 @@ module.exports = class Decoder {
       if (i > 63) {
         throw new KafkaJSInvalidLongError('Invalid Long, must contain 9 bytes or less')
       }
-      currentByte = this.buffer[this.offset++]
+      currentByte = this.readByte()
       result = result.add(Long.fromInt(currentByte & OTHER_BITS).shiftLeft(i))
       i += 7
     } while (currentByte >= MOST_SIGNIFICANT_BIT)
@@ -300,10 +371,23 @@ module.exports = class Decoder {
   }
 
   slice(size) {
+    this.ensureNonNegativeSize(size)
     return new Decoder(this.buffer.slice(this.offset, this.offset + size))
   }
 
   forward(size) {
+    this.ensureNonNegativeSize(size)
     this.offset += size
+  }
+
+  /**
+   * Unlike `ensureAvailable`, the size may exceed the remaining bytes: partial
+   * record batches and message sets at the tail of a Fetch response are expected.
+   * The read offset must never move backwards.
+   */
+  ensureNonNegativeSize(size) {
+    if (!Number.isInteger(size) || size < 0) {
+      throw new KafkaJSDecodeError(`Invalid size: ${size}`)
+    }
   }
 }

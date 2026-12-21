@@ -2,7 +2,7 @@ const Long = require('../../utils/long')
 const Decoder = require('../decoder')
 const MessageDecoder = require('../message/decoder')
 const { lookupCodecByAttributes } = require('../message/compression')
-const { KafkaJSPartialMessageError } = require('../../errors')
+const { KafkaJSPartialMessageError, KafkaJSDecodeError } = require('../../errors')
 
 /**
  * MessageSet => [Offset MessageSize Message]
@@ -17,6 +17,8 @@ module.exports = async (primaryDecoder, size = null) => {
   const messageSetDecoder = primaryDecoder.slice(messageSetSize)
 
   while (messageSetDecoder.offset < messageSetSize) {
+    const offsetBeforeEntry = messageSetDecoder.offset
+
     try {
       const message = EntryDecoder(messageSetDecoder)
       const codec = lookupCodecByAttributes(message.attributes)
@@ -27,6 +29,8 @@ module.exports = async (primaryDecoder, size = null) => {
       } else {
         messages.push(message)
       }
+
+      assertForwardProgress(messageSetDecoder, offsetBeforeEntry)
     } catch (e) {
       if (e.name === 'KafkaJSPartialMessageError') {
         // We tried to decode a partial message, it means that minBytes
@@ -49,11 +53,21 @@ module.exports = async (primaryDecoder, size = null) => {
   return messages
 }
 
+const assertForwardProgress = (decoder, offsetBeforeEntry) => {
+  if (decoder.offset <= offsetBeforeEntry) {
+    throw new KafkaJSDecodeError(
+      `Message set decoding made no forward progress at offset ${offsetBeforeEntry}`
+    )
+  }
+}
+
 const EntriesDecoder = (decoder, compressedMessage) => {
   const messages = []
 
   while (decoder.offset < decoder.buffer.length) {
+    const offsetBeforeEntry = decoder.offset
     messages.push(EntryDecoder(decoder))
+    assertForwardProgress(decoder, offsetBeforeEntry)
   }
 
   if (compressedMessage.magicByte > 0 && compressedMessage.offset >= 0) {

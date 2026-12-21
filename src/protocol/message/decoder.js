@@ -1,4 +1,5 @@
 const {
+  KafkaJSDecodeError,
   KafkaJSPartialMessageError,
   KafkaJSUnsupportedMagicByteInMessageSet,
 } = require('../../errors')
@@ -20,6 +21,10 @@ const decodeMessage = (decoder, magicByte) => {
 }
 
 module.exports = (offset, size, decoder) => {
+  if (size < 0) {
+    throw new KafkaJSDecodeError(`Invalid message size: ${size}`)
+  }
+
   // Don't decrement decoder.offset because slice is already considering the current
   // offset of the decoder
   const remainingBytes = Buffer.byteLength(decoder.slice(size).buffer)

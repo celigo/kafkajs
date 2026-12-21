@@ -231,6 +231,17 @@ class KafkaJSInvalidLongError extends KafkaJSNonRetriableError {
   }
 }
 
+/**
+ * Thrown when a protocol buffer is malformed: a length or count is out of range,
+ * or a read would run past the end of the buffer.
+ */
+class KafkaJSDecodeError extends KafkaJSNonRetriableError {
+  constructor() {
+    super(...arguments)
+    this.name = 'KafkaJSDecodeError'
+  }
+}
+
 class KafkaJSCreateTopicError extends KafkaJSProtocolError {
   constructor(e, topicName) {
     super(e)
@@ -298,6 +309,7 @@ module.exports = {
   KafkaJSDeleteTopicRecordsError,
   KafkaJSInvariantViolation,
   KafkaJSInvalidVarIntError,
+  KafkaJSDecodeError,
   KafkaJSInvalidLongError,
   KafkaJSCreateTopicError,
   KafkaJSAggregateError,

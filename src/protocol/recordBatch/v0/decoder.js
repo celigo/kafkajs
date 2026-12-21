@@ -1,5 +1,5 @@
 const Decoder = require('../../decoder')
-const { KafkaJSPartialMessageError } = require('../../../errors')
+const { KafkaJSPartialMessageError, KafkaJSDecodeError } = require('../../../errors')
 const { lookupCodecByAttributes } = require('../../message/compression')
 const RecordDecoder = require('../record/v0/decoder')
 const TimestampTypes = require('../../timestampTypes')
@@ -103,6 +103,14 @@ const decodeRecords = async (codec, recordsDecoder, recordContext) => {
   const compressedRecordsBuffer = recordsDecoder.readAll()
   const decompressedRecordBuffer = await codec.decompress(compressedRecordsBuffer)
   const decompressedRecordDecoder = new Decoder(decompressedRecordBuffer)
+
+  // Every record takes at least 1 byte, so the declared count cannot exceed the decompressed size
+  if (length > decompressedRecordBuffer.length) {
+    throw new KafkaJSDecodeError(
+      `Invalid record count: ${length} record(s) declared for ${decompressedRecordBuffer.length} decompressed byte(s)`
+    )
+  }
+
   const records = new Array(length)
 
   for (let i = 0; i < length; i++) {
